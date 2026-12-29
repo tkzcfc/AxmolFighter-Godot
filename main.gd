@@ -179,7 +179,7 @@ func _physics_process(delta: float) -> void:
 	else:
 		_game.step(delta, movement)
 		# Capture even a one-tick coast or interruption between two draws.
-		_hero.track_locomotion(_game.hero.action, _game.hero.frame)
+		_hero.track_locomotion(_game.hero.action, _game.hero.frame, _game.hero.facing)
 		_track_face_idle()
 
 

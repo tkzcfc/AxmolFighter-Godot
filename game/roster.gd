@@ -30,8 +30,8 @@ const LILIM_FITTINGS := {
 }
 # Running orientation: yaw around +Y in radians, then tilt around local +Z in degrees.
 const RUN_BLADE := {"yaw": 0.56, "tilt_deg": 197.0}
-# Keep the long counterweight outside the trailing hair and below the shoulder.
-const RUN_POLE := {"yaw": 0.20, "tilt_deg": 168.0}
+# Carry the point down and out behind the wrist, clear of the trailing hair.
+const RUN_POLE := {"yaw": 0.34, "tilt_deg": 214.0}
 const ACTORS := [
 	{"name": "神月", "model": preload("res://hero/swordsman.glb"), "fittings": SHENYUE_FITTINGS,
 		"town_grip": TownGrip.TRAILING, "run_grip": RUN_BLADE, "locomotion": Locomotion.RUN},

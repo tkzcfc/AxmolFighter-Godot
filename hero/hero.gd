@@ -41,6 +41,7 @@ var _face: ShaderMaterial
 class Hover:
 	const EASE := 21
 	const LAG := 3
+	const TURN := 14
 	const IDLE_STEP := TAU / (1.6 * Fighter.HZ)
 	var action := ""
 	var frame := 0
@@ -50,8 +51,13 @@ class Hover:
 	var ground_cycle := 0.0
 	var _release_cycle := 0.0
 	var _travel: Array[bool] = []
+	var _heading := Vector2.ZERO
+	var _turns: Array[float] = []
+	var yaw_lag := 0.0
+	var bank := 0.0
+	var wake := 0.0
 
-	func sample(next: String, at: int) -> void:
+	func sample(next: String, at: int, facing: Vector2) -> void:
 		if action == next and at == frame:
 			return
 		var elapsed := at - frame if action == next and at >= frame else at
@@ -68,6 +74,7 @@ class Hover:
 				return
 			ground_cycle = lerpf(_release_cycle, ground_cycle, smoothstep(0, EASE, at))
 		ticks += elapsed
+		_steer(facing, elapsed)
 		for i in mini(EASE + LAG, elapsed):
 			_travel.push_front(next == "run")
 			if _travel.size() > EASE + LAG:
@@ -76,7 +83,44 @@ class Hover:
 		trail = _weight(LAG)
 		if next == "idle" and not _travel.has(true):
 			_travel.clear()
+			_heading = Vector2.ZERO
+			_turns.clear()
 			ticks = 0
+
+	func _steer(facing: Vector2, elapsed: int) -> void:
+		# The actor already faces its destination. Keep only the remainder of
+		# each turn on the model; short opposite inputs cancel rather than spin.
+		var turn := 0.0
+		if action == "run" and not _heading.is_zero_approx():
+			turn = _heading.angle_to(facing)
+			# Antipodal headings have no preferred side. Pick opposite arcs
+			# for A -> B and B -> A, independent of signed zero in the input.
+			if is_equal_approx(absf(turn), PI):
+				turn = PI * signf(_heading[_heading.abs().max_axis_index()])
+		# Let the active turn finish while landing, but do not bank in idle.
+		# Remember lock/wall turns so the next launch does not replay them.
+		_heading = facing
+		for i in mini(TURN + LAG, elapsed):
+			_turns.push_front(turn if i == 0 else 0.0)
+			if _turns.size() > TURN + LAG:
+				_turns.pop_back()
+		yaw_lag = 0.0
+		bank = 0.0
+		wake = 0.0
+		for i in _turns.size():
+			var angle := _turns[i]
+			if angle == 0.0:
+				continue
+			var age := i + 1
+			yaw_lag += angle * (1.0 - smoothstep(0, TURN, age))
+			bank += angle * _pulse(age)
+			wake += angle * _pulse(age - LAG)
+		bank = tanh(bank)
+		wake = tanh(wake)
+
+	func _pulse(age: int) -> float:
+		var t := clampf(float(age) / TURN, 0.0, 1.0)
+		return 4.0 * t * (1.0 - t)
 
 	func _weight(delay: int) -> float:
 		var total := 0.0
@@ -259,15 +303,18 @@ func bind_actor(actor: Dictionary) -> bool:
 
 
 func reset_locomotion() -> void:
+	if not _hover.action.is_empty():
+		_clear_hover_pose()
 	_hover = Hover.new()
 	_stride.reset_history()
 
 
-func track_locomotion(action: String, frame: int) -> void:
+func track_locomotion(action: String, frame: int, facing := Vector2.ZERO) -> void:
 	if locomotion != Roster.Locomotion.HOVER:
 		return
 	if action in ["run", "idle"]:
-		_hover.sample(action, frame)
+		# A standalone pose sample uses the displayed actor's world heading.
+		_hover.sample(action, frame, Vector2.RIGHT.rotated(-rotation.y) if facing == Vector2.ZERO else facing)
 	elif not _hover.action.is_empty():
 		reset_locomotion()
 
@@ -414,6 +461,8 @@ func _update_contact(hover := 0.0) -> void:
 		# At altitude the two penumbras merge below the centre of mass.
 		_contact[i].position = Vector3(p.x, 0.016 - position.y, p.z).lerp(
 			Vector3(-0.055, 0.016 - position.y, 0), 0.78 * hover)
+		if hover > 0.0:
+			_contact[i].position = _rig.basis * _contact[i].position
 		var air := clampf((p.y + position.y) / 0.46, 0.0, 1.0)
 		_contact[i].transparency = 0.84 * air * (1.0 - hover)
 		_contact[i].scale = Vector3(1.0 + 0.25 * air + hover, 1.0, 1.0 + 0.31 * air + 0.62 * hover)
@@ -570,6 +619,14 @@ func _float_joint(key: StringName, x: float, y: float, z: float, weight: float) 
 	_skeleton.set_bone_pose_rotation(i, ground.slerp(_skeleton.get_bone_pose_rotation(i), weight))
 
 
+# These channels are unused by the grounded and combat poses. Restore them
+# before sampling the ground grip too, so it never depends on the last draw.
+func _clear_hover_pose() -> void:
+	_rig.rotation.y = 0.0
+	for key: StringName in [&"LeftShoulder", &"RightShoulder", &"LeftHand"]:
+		_skeleton.reset_bone_pose(_bone[key])
+
+
 func _hover_pose() -> void:
 	var grip := _skeleton.get_bone_global_pose(_bone.Grip).basis * _rest[_bone.Grip].transposed()
 	var lift := _hover.lift
@@ -578,13 +635,20 @@ func _hover_pose() -> void:
 	var wave := sin(cycle - 0.6)
 	var silk := sin(cycle - 1.4)
 	var flow := sin(cycle - 2.1)
+	var bank := _hover.bank
+	var wake := _hover.wake
+	var sway := cos(cycle - 0.6)
+	# Only the model eases into a new heading. The actor, camera target and
+	# strike direction stay on the simulation heading even during a reversal.
+	_rig.rotation.y = _hover.yaw_lag
 	var hips := _skeleton.get_bone_pose_position(_bone.Hips)
-	var target := Vector3(0.045, 1.361 + 0.022 * wave, 0)
+	var target := Vector3(0.045 + 0.012 * silk, 1.361 + 0.022 * wave, 0.013 * sway + 0.024 * bank)
 	_skeleton.set_bone_pose_position(_bone.Hips, hips.lerp(target, lift))
-	_float_joint("Spine", 1, -4, -4.0 + 0.45 * wave, lift)
-	_float_joint("Chest", -2, -4, 0.5, lift)
-	_float_joint("Neck", 0, 1, 1, lift)
-	_float_joint("Head", 0, 2, 1.5 - 0.4 * wave, lift)
+	# Lead with the gaze, bank through the ribs and counterbalance at the neck.
+	_float_joint("Spine", 1 + sway + 5 * bank, -5 - 3 * bank, -5 + 1.5 * wave, lift)
+	_float_joint("Chest", -1 + 1.5 * silk + 2 * bank, -6 + 3 * sway - 4 * bank, 1 + silk, lift)
+	_float_joint("Neck", -0.7 * silk - 2 * bank, 2 - 3 * bank, 1 - 0.6 * wave, lift)
+	_float_joint("Head", -0.6 * sway - 2.5 * bank, 4 - 2 * sway - 5 * bank, 2 - silk - 0.6 * wave, lift)
 	# A soft leading ankle and a longer line to the trailing toe. The two
 	# knees never trade places; both float with the same slow swell.
 	_float_joint("LeftUpperLeg", -1, 0, 5 + silk, lift)
@@ -593,21 +657,33 @@ func _hover_pose() -> void:
 	_float_joint("RightUpperLeg", 1, -6, -13 + silk, lift)
 	_float_joint("RightLowerLeg", 0, 0, -17, lift)
 	_float_joint("RightFoot", 0, 0, -6 + flow, lift)
-	var sleeve := lerpf(lift, trail, 0.45)
-	_float_joint("LeftUpperArm", 21 + silk, -4, -21 + 2 * silk, lift)
-	_float_joint("LeftLowerArm", -2, 0, 37 + 3 * flow, sleeve)
-	_float_joint("RightUpperArm", -18, -4, -20 + silk, lift)
-	_float_joint("RightLowerArm", 3, 0, 26 + 2 * flow, sleeve)
-	_float_joint("LeftCoat", 3 + silk, 0, -23 + 4 * flow, trail)
-	_float_joint("RightCoat", -3 + silk, 0, -27 + 4 * flow, trail)
-	_float_joint("Scarf", 0, 2 * silk, 21 + 2 * silk, sleeve)
-	var blade := Basis(Vector3.UP, run_grip.yaw) * Basis(Vector3.BACK, (run_grip.tilt_deg + 2 * flow) * DEG)
+	# The open hand balances the trailing pole. Lead at the clavicles; the
+	# flared cuffs are skinned to the forearms, not separate cloth bones.
+	var sleeve := lerpf(lift, trail, 0.7)
+	_float_joint("LeftShoulder", 2 + 2 * wave, -4 + 2 * sway, 0, lift)
+	_float_joint("RightShoulder", 2 + 1.5 * wave, -4 - 2 * sway, 0, lift)
+	_float_joint("LeftUpperArm", 30 + 5 * silk + 5 * bank, -8, -13 + 6 * wave, lift)
+	_float_joint("LeftLowerArm", -5 + 3 * flow, -4 * wake, 54 + 7 * flow, sleeve)
+	_float_joint("LeftHand", -7, 8 + 6 * flow, -22 + 5 * sin(cycle - 2.6), trail)
+	_float_joint("RightUpperArm", -23 + 3 * silk - 3 * bank, -5, -21 + 4 * silk, lift)
+	_float_joint("RightLowerArm", 4 - 2 * flow, 3 * wake, 45 + 5 * flow, sleeve)
+	# Both long hair variants blend progressively onto Scarf and the two
+	# coat bones. Let their ends travel outward after the shoulders roll.
+	var drift := 8 * flow + 14 * wake
+	_float_joint("LeftCoat", 5 + drift, -drift, -29 + 9 * flow, trail)
+	_float_joint("RightCoat", -5 + drift, -drift, -33 + 9 * flow, trail)
+	_float_joint("Scarf", drift, -0.5 * drift, 6 + 10 * silk, trail)
+	var yaw: float = run_grip.yaw + (4 * silk + 7 * wake) * DEG
+	var tilt: float = run_grip.tilt_deg + 5 * flow - 4 * wake
+	var blade := Basis(Vector3.UP, yaw) * Basis(Vector3.BACK, tilt * DEG)
 	_grasp(grip.slerp(blade, lift))
 	_update_contact(lift)
 
 
 func pose(action: String, phase: float, frame := 0) -> void:
 	track_locomotion(action, frame)
+	if locomotion == Roster.Locomotion.HOVER:
+		_clear_hover_pose()
 	_stride.action = action
 	_stride.phase = phase
 	var breath := sin(phase * TAU)
