@@ -1,5 +1,5 @@
 """莉莉姆 · 羽锋。角色局部 +X 朝前，发束与面部导线用正视毫米坐标。"""
-from math import ceil, cos, sin, pi, tau, exp
+from math import atan2, ceil, cos, sin, pi, tau, exp
 from pathlib import Path
 from runpy import run_path
 
@@ -435,7 +435,12 @@ def sleeve(a,i,s,side):
                 x += .053*flare*max(0,-cos(q))**2
             lift = .109+.007*cos(q) if s>0 else .05+.064*cos(q)
             y += flare*(lift+.009*ridge)-.023*outward
-            return x+(rx+ripple)*cos(q), y, z+(rz+ripple)*sin(q)+s*.039*flare
+            x += (rx+ripple)*cos(q)
+            if s > 0:
+                # 枪尾沿右腕背侧扫过。只把这一道外褶向前折回；衬里、滚边和袢带共用折线。
+                angle = atan2(sin(q-2.40), cos(q-2.40))
+                x += .047*flare*exp(-(angle/.57)**2)
+            return x, y, z+(rz+ripple)*sin(q)+s*.039*flare
         inner_edge = [(1.175,-.019,.091,.073,INK),(1.114,-.028,.103,.086,LACQUER),
                       (1.063,-.03,.114,.092,FOG),(1.04,-.031,.12,.097,WHITE),rows[0]]
         a.surface([[bell(row,tau*k/48) for k in range(48)] for row in inner_edge],

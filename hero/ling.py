@@ -423,11 +423,15 @@ def _legs(a, alt):
                 return a.blend(side+'LowerLeg',side+'UpperLeg',y,.52,.68)
             if alt == 2:
                 return a.blend(side+'UpperLeg','Hips',y,1.008,1.091)
-            # Tuck the front into the lining first. Keep the back and side
-            # with the leg longer so a turned-out stance retains its contour.
+            # Keep the stocking with the knee below the skirt. At the upper
+            # thigh, draw it into the hip sooner under the leading folds.
             back = _unit((.025-x)/.12)
             outer = _unit((abs(z)-.111)/.053)*_unit((.065-x)/.061)
-            return a.blend(side+'UpperLeg','Hips',y,.669+.09*back+.095*outer,.956+.03*back+.02*outer)
+            tuck = _unit((y-.684)/.052)
+            tuck = tuck*tuck*(3-2*tuck)
+            return a.blend(side+'UpperLeg','Hips',y,
+                           .669+.09*back+.095*outer-tuck*(.023-.006*back+.052*outer),
+                           .956+.03*back+.02*outer-tuck*(.037-.019*back+.019*outer))
         a.bind(key,weight)
         leg = [(.103,-.007,.038,.037),(.15,-.01,.043,.042),(.208,-.012,.044,.041),
                (.295,-.014,.051,.044),(.395,-.019,.065,.056),(.461,-.015,.067,.059),
@@ -463,45 +467,80 @@ def _legs(a, alt):
 
 
 def _pleats(a,alt):
-    def weight(x,y,z):
-        # Anchor the belt to the hips. Crossfade the leading folds over the
-        # centre seam; only the trailing hem needs the coat's backswing.
-        q = _unit((1.105-y)/.219)
-        r = _unit(.5+z/.112)
-        r = r*r*(3-2*r)
-        back = _unit(-x/.2)
-        leg = q**.86*(.055+.396*_unit((x-.032)/.189))*_unit((x+.06)/.06)
-        flutter = q*back*.52
-        return {k:v for k,v in [('Hips',1-leg-flutter),('RightUpperLeg',leg*r),
-                                 ('LeftUpperLeg',leg*(1-r)),('RightCoat',flutter*r),
-                                 ('LeftCoat',flutter*(1-r))] if v>0}
-    a.bind(f'Pants{alt}',weight)
+    def fade(lo, hi, value):
+        u = _unit((value-lo)/(hi-lo))
+        return u*u*(3-2*u)
+
+    def weight(t, angle):
+        # Firm under the jacket, yielding at mid-thigh, with free tips. A
+        # narrow bridge at each centre line keeps the two halves connected.
+        free = _unit((.77-t)/.77)
+        q = free*(1.10-.10*free)*fade(0,.14,free)
+        forward = cos(angle)
+        right = fade(-.46, .46, sin(angle))
+        if forward >= 0:
+            drive = q*.45*fade(.08, .99, forward)
+            pair = ('RightUpperLeg', 'LeftUpperLeg')
+        else:
+            drive = q*.34*fade(0, .97, -forward)
+            pair = ('RightCoat', 'LeftCoat')
+        return {k:v for k,v in [('Hips',1-drive),(pair[0],drive*right),
+                                (pair[1],drive*(1-right))] if v > 0}
+
     count = 16 if not alt else 12
     pale,shade = (('fffefe','b0add2'),('565783','232542'))[alt]
     line = ('9795c4','9199de')[alt]
-    for k in range(count):
-        def panel(t,u,d=0):
-            angle = tau*(k+u-.5)/count
-            rib = .012*(1-.55*t)*(_unit(u*10)-_unit((u-.83)*5.9))
-            wave = .006*sin(5*angle)+.005*sin(3*angle)
-            front = max(0,cos(angle))**2
-            hem = .875+wave*.45-.012*alt-.009*abs(sin(angle))-.021*front
-            y = hem+t*(1.165-hem)
-            w = .248-.133*t+rib+d+.081*front*_unit((1.103-y)/.232)
-            r = .299-.12*t+rib+d
-            return -.008+w*cos(angle),y,r*sin(angle)
-        def color(t,u):
-            c = .95-.87*_unit((t-.65)/.24)-.67*(_unit(1-6*u)+_unit(7*u-6))
-            return a.tint(shade,pale,c)
-        a.cut(panel,color,rows=12,cols=12,depth=lambda t,u:panel(t,u,-.006),
-              lining='787696' if not alt else INK,outline=.32)
-        for y,w,c in [(.228,.039,line),(.295,.018,line),(.04,.01,shade)]:
-            a.patch(lambda t,u:panel(y+t*w,u,.0017),c,1,12)
-        if not alt:
-            for j in (.35,.47):
-                a.patch(lambda t,u:panel(t,j+u*.073,.002),line,12,2)
-        elif k%3==0:
-            a.patch(lambda t,u:panel(.066+.124*t,.5+(u-.5)*(.035+.38*sin(pi*t)),.002),JADE,6,3)
+    lining = ('8d89a8', '373751')[alt]
+    # The plaid and edge binding are part of the cloth, not lifted decals
+    # that can part company with a fold under compression.
+    def band(lo, hi, value, feather):
+        return fade(lo-feather, lo, value)*(1-fade(hi, hi+feather, value))
+
+    def color(t, u, k, fold):
+        c = a.tint(shade,pale,.35+.63*fold-.64*fade(.63,.97,t))
+        cross = max(.93*band(.226,.263,t,.008),.78*band(.297,.315,t,.007))
+        grain = 0 if alt else max(.88*band(.35,.401,u,.02),.68*band(.463,.505,u,.017))
+        c = a.tint(c,line,max(cross,grain))
+        c = a.tint(c,shade,.77*band(.013,.038,t,.011))
+        if alt and k % 3 == 0:
+            stitch = abs((u-.5)/.133)+abs((t-.128)/.060)
+            c = a.tint(c,JADE,.87*(1-fade(.58,1,stitch)))
+        return c
+
+    def point(t, angle, fold, inset):
+        forward = cos(angle)
+        front = max(0, forward)**2
+        hem = (.883-.012*alt-.009*abs(sin(angle))-(.018-.007*alt)*front
+               +.0027*sin(5*angle)+.0022*sin(3*angle)+.003*fold)
+        y = hem+t*(1.165-hem)
+        rib = .011*(1-.58*t)*fold - inset
+        w = .245-.133*t+rib+(.077+.006*alt)*front*fade(0,.232,1.109-y)
+        r = .284-.105*t+rib+.017*(1-t)**2*sin(angle)**2
+        return -.008+w*forward,y,r*sin(angle)
+
+    # One closed ring per station; the narrow turned hem gives the fabric a
+    # finished underside without doubling the skirt above the hem. The shorts
+    # remain the opaque inner layer when the skirt swings up.
+    mesh = a.meshes[f'Pants{alt}']
+    ts = (0,.013,.038,.053,.069,.099,.128,.157,.187,.218,.226,.263,.271,
+          .290,.297,.315,.322,.41,.50,.59,.68,.77,.86,.94,1)
+    us = (0,.05,.11,.18,.27,.33,.35,.401,.421,.446,.463,.5,.505,.522,
+          .58,.64,.76,.84,.91,.96)
+    def ring(t, inset=0, rise=0):
+        row = []
+        for k in range(count):
+            for u in us:
+                angle = tau*(k+u-.5)/count
+                fold = fade(0,.22,u)*(1-fade(.76,1,u))
+                x,y,z = point(max(0,t),angle,fold,inset)
+                dye = color(t,u,k,fold) if t >= 0 else lining
+                row.append(mesh.point((x,y+rise,z),weight(max(0,t),angle),dye,a.FABRIC,.32 if t >= 0 else 0))
+        return row
+    last = ring(-1,.004,-.0008)
+    for t in ts:
+        row = ring(t)
+        mesh.stitch(last,row)
+        last = row
 
 
 def _shoe(a,alt,s,side):
